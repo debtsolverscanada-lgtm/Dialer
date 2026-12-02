@@ -93,6 +93,20 @@
     font-weight:700; transition:transform .3s ease; z-index:20; max-width:92%; text-align:center; }
   .toast.show { transform:translateX(-50%) translateY(0); }
   canvas#fx { position:fixed; inset:0; pointer-events:none; z-index:15; }
+  /* email today's leads (Tony, John) */
+  .em h3 { margin:0; font-size:15px; } .emhead { display:flex; justify-content:space-between; align-items:baseline; gap:10px; flex-wrap:wrap; }
+  .em .bar { background:rgba(255,255,255,.08); margin:10px 0 2px; } .em .bar i { background:linear-gradient(90deg, var(--brand), var(--ok)); }
+  .em select { width:100%; padding:10px 12px; border:1px solid var(--line); border-radius:12px; font:inherit; color:var(--ink); background:#15121f; margin-bottom:12px; }
+  .em label { margin-top:14px; }
+  .empv { white-space:pre-wrap; font-size:13px; line-height:1.5; background:rgba(255,255,255,.04); border:1px solid var(--line); border-radius:12px; padding:12px 14px; max-height:220px; overflow:auto; }
+  .empv .sj { font-weight:700; margin-bottom:8px; display:block; }
+  .emtools { display:flex; justify-content:space-between; gap:10px; font-size:12px; margin:14px 0 6px; } .emtools a { color:#c9b6ff; }
+  .emlist { max-height:320px; overflow:auto; border-top:1px solid var(--line); }
+  .emrow { display:flex; align-items:center; gap:10px; padding:9px 2px; border-bottom:1px solid var(--line); cursor:pointer; font-size:14px; margin:0; color:var(--ink); }
+  .emrow input[type=checkbox] { width:18px; height:18px; flex:none; margin:0; padding:0; letter-spacing:0; accent-color:var(--brand); }
+  .emrow .nm { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .emrow .meta { font-size:12px; color:var(--muted); white-space:nowrap; }
+  .emrow .chip { font-size:11px; padding:2px 7px; }
 </style>
 </head>
 <body>
@@ -142,6 +156,22 @@
       <div class="stat" id="stDials"><b id="sDials">0</b><span id="lDials">Dialed today</span></div>
       <div class="stat" id="stTalk"><b id="sTalk">0</b><span id="lTalk">Conversations</span></div>
       <div class="stat"><b id="sLeft">0</b><span>Left in list</span></div>
+    </div>
+
+    <div class="card em hide" id="emCard">
+      <div class="emhead"><h3>📧 Email today's leads</h3><span class="muted" id="emState"></span></div>
+      <div class="bar"><i id="emBar"></i></div>
+      <button class="primary" id="emOpen" disabled>Unlocks at 50 dials</button>
+      <div id="emPanel" class="hide">
+        <label for="emTpl">Email</label><select id="emTpl"></select>
+        <label for="emSubj">Subject line</label><select id="emSubj"></select>
+        <div class="empv" id="emPrev"></div>
+        <div class="emtools"><span id="emCount"></span><span><a href="#" id="emAll">Tick all</a> · <a href="#" id="emNone">Untick all</a></span></div>
+        <div class="emlist" id="emList"></div>
+        <div class="note" id="emBlocked"></div>
+        <button class="primary" id="emSend">Send</button>
+        <div class="note">Each person gets their own email from your Stampede email, with your signature and an unsubscribe link. Replies come to your inbox. People you talked to or who were ever Junk start unticked.</div>
+      </div>
     </div>
 
     <div class="card next">
@@ -239,7 +269,7 @@
     return api("pd-stats").then(function (j) {
       if (!j.ok || !j.token) return;
       pass = j.token; $("lDials").textContent = "Dials today"; $("lTalk").textContent = "Talk time today";
-      pullStats();
+      pullStats(); emRefresh();
       if (!statsLoop) statsLoop = setInterval(pullStats, STATS_EVERY);
     });
   }
@@ -253,17 +283,112 @@
         if (x.status === 401) { pass = null; return getPass(); }   // the pass ran out at 5am ET: get a new one
         if (!x.j.ok) return;                                       // RingCentral didn't answer: keep the last numbers
         live = x.j; pending = 0; renderStats();
+        if (em && em.next_at && live.dials >= em.next_at && !em.unlocked) emRefresh();   // just crossed 50 / 100 / 150 / 200
       })
       .catch(function () { statsBusy = false; });
   }
   function statsAfterCall() { clearTimeout(statsSoon); statsSoon = setTimeout(pullStats, 20000); }   // RingCentral logs a call a few seconds after it ends
   document.addEventListener("visibilitychange", function () { if (!document.hidden) pullStats(); });
 
+  // ---- email today's leads: after every 50 dials (up to 4 batches a day) the rep can email the Graveyard leads they
+  // dialed today. Our server builds the list from their own RingCentral call log and checks everyone again.
+  var EMAIL_URL = "https://debrief.mortgagesolver.ca/api/dialer/email";
+  var em = null, emBusy = false;
+  function emFetch(method, body) {
+    return fetch(EMAIL_URL, { method: method, headers: { Authorization: "Bearer " + pass, "Content-Type": "application/json" },
+      body: body ? JSON.stringify(body) : undefined })
+      .then(function (r) { return r.json().catch(function () { return { ok: false, error: "Unexpected reply (" + r.status + ")" }; }); })
+      .catch(function () { return { ok: false, error: "Network problem. Try again." }; });
+  }
+  function emRefresh() {
+    if (!pass || emBusy) return;
+    emBusy = true;
+    emFetch("GET").then(function (j) {
+      emBusy = false;
+      if (!j.ok) return;
+      em = j; emRender(true);
+    });
+  }
+  function emPeople() { return (em && em.people || []).filter(function (p) { return !p.blocked; }); }
+  function emRender(fresh) {
+    if (!em || !em.enabled) return $("emCard").classList.add("hide");
+    $("emCard").classList.remove("hide");
+    var dials = dialCount(), used = em.batches_used, max = em.max_batches, nxt = em.next_at;
+    $("emState").textContent = used ? used + " of " + max + " sent today" : "";
+    if (!nxt) {
+      $("emBar").style.width = "100%"; $("emOpen").disabled = true; $("emOpen").textContent = "🎉 All " + max + " batches sent today";
+      return $("emPanel").classList.add("hide");
+    }
+    var from = nxt - em.per_batch;
+    $("emBar").style.width = Math.max(0, Math.min(100, (dials - from) / em.per_batch * 100)) + "%";
+    if (!em.unlocked) {
+      $("emOpen").disabled = true; $("emOpen").textContent = "🔒 Unlocks at " + nxt + " dials (" + Math.min(dials, nxt) + " / " + nxt + ")";
+      return $("emPanel").classList.add("hide");
+    }
+    var n = emPeople().length;
+    $("emOpen").disabled = !n;
+    $("emOpen").textContent = n ? "📧 Email the " + n + " Graveyard lead" + (n > 1 ? "s" : "") + " you dialed (batch " + (used + 1) + " of " + max + ")"
+                                : "No one to email yet: dial some Graveyard leads";
+    if (fresh && !$("emPanel").classList.contains("hide")) emList();
+  }
+  function emTemplate() { return (em.templates || []).filter(function (t) { return t.id === $("emTpl").value; })[0]; }
+  function emFirst(name) { var f = String(name || "").trim().split(/\s+/)[0] || ""; return /^[A-Za-z][A-Za-z'-]*$/.test(f) ? f.charAt(0).toUpperCase() + f.slice(1).toLowerCase() : "there"; }
+  function emPreview() {
+    var t = emTemplate(); if (!t) return;
+    var pick = emPeople().filter(function (p) { var c = document.querySelector('.emrow input[value="' + p.item_id + '"]'); return c && c.checked; })[0];
+    var first = emFirst(pick && pick.name), subj = t.subjects[Number($("emSubj").value) - 1] || "";
+    subj = first === "there" ? (subj.replace(/,?\s*\{first_name\}\s*,?\s*/g, " ").trim() || "Quick question") : subj.replace(/\{first_name\}/g, first);
+    if (subj === "?") subj = "Quick question";
+    $("emPrev").innerHTML = '<span class="sj">' + esc(subj) + "</span>" + esc(t.body.replace(/\{first_name\}/g, first))
+      + '\n\n<span class="muted">+ your name, Stampede Capital, the address and an unsubscribe link</span>';
+  }
+  function emCount() {
+    var n = document.querySelectorAll(".emrow input:checked").length;
+    $("emCount").textContent = n + " of " + emPeople().length + " ticked";
+    $("emSend").disabled = !n; $("emSend").textContent = n ? "Send " + n + " email" + (n > 1 ? "s" : "") : "Tick at least one person";
+    emPreview();
+  }
+  function emList() {
+    var keep = {}; document.querySelectorAll(".emrow input").forEach(function (c) { keep[c.value] = c.checked; });
+    $("emList").innerHTML = emPeople().map(function (p) {
+      var on = p.item_id in keep ? keep[p.item_id] : p.pick;
+      return '<label class="emrow"><input type="checkbox" value="' + esc(p.item_id) + '"' + (on ? " checked" : "") + '>'
+        + '<span class="nm">' + esc(p.name) + '</span>'
+        + (p.talked ? '<span class="chip">talked</span>' : "") + (p.junk ? '<span class="chip new">junk</span>' : "")
+        + '<span class="meta">' + esc(p.hint) + "</span></label>";
+    }).join("") || '<div class="muted note">No one to email in this batch.</div>';
+    var why = {}; (em.people || []).forEach(function (p) { if (p.blocked) why[p.blocked] = (why[p.blocked] || 0) + 1; });
+    var parts = Object.keys(why).map(function (k) { return why[k] + " " + k.toLowerCase(); });
+    $("emBlocked").textContent = parts.length ? "Not emailed: " + parts.join(", ") + "." : "";
+    emCount();
+  }
+  $("emOpen").addEventListener("click", function () {
+    if (!em || !em.unlocked) return;
+    $("emTpl").innerHTML = (em.templates || []).map(function (t) { return '<option value="' + esc(t.id) + '">' + esc(t.title) + "</option>"; }).join("");
+    var setSubj = function () { var t = emTemplate(); $("emSubj").innerHTML = (t ? t.subjects : []).map(function (s, i) { return '<option value="' + (i + 1) + '">' + esc(s.replace(/\{first_name\}/g, "[First name]")) + "</option>"; }).join(""); emPreview(); };
+    $("emTpl").onchange = setSubj; $("emSubj").onchange = emPreview; setSubj();
+    $("emPanel").classList.remove("hide"); emList();
+  });
+  $("emList").addEventListener("change", emCount);
+  $("emAll").addEventListener("click", function (e) { e.preventDefault(); document.querySelectorAll(".emrow input").forEach(function (c) { c.checked = true; }); emCount(); });
+  $("emNone").addEventListener("click", function (e) { e.preventDefault(); document.querySelectorAll(".emrow input").forEach(function (c) { c.checked = false; }); emCount(); });
+  $("emSend").addEventListener("click", function () {
+    var items = []; document.querySelectorAll(".emrow input:checked").forEach(function (c) { items.push(c.value); });
+    if (!items.length || !confirm("Send " + items.length + " email" + (items.length > 1 ? "s" : "") + " from your Stampede email now?")) return;
+    $("emSend").disabled = true; $("emSend").textContent = "Sending...";
+    emFetch("POST", { template: $("emTpl").value, subject: Number($("emSubj").value), items: items }).then(function (j) {
+      if (!j.ok) { toast("📧 " + (j.error || "Couldn't send")); return emCount(); }
+      confetti(); toast("📧 " + j.queued + " emails on their way. They go out over the next few minutes.");
+      $("emPanel").classList.add("hide"); emRefresh();
+    });
+  });
+
   function renderStats() {
     var dials = dialCount();
     $("sDials").textContent = dials; $("sTalk").textContent = live ? hm(live.talkSec) : stats.talk;
     $("goalTxt").textContent = dials + " / " + GOAL + " dials";
     $("goalBar").style.width = Math.min(100, dials / GOAL * 100) + "%";
+    if (em) emRender();
   }
   // Monday keeps first and last name apart; show both so the rep has the full name for the assessment and agreement
   function fullName(l) {
