@@ -139,8 +139,8 @@
     </div>
 
     <div class="stats">
-      <div class="stat" id="stDials"><b id="sDials">0</b><span>Dialed today</span></div>
-      <div class="stat" id="stTalk"><b id="sTalk">0</b><span>Conversations</span></div>
+      <div class="stat" id="stDials"><b id="sDials">0</b><span id="lDials">Dialed today</span></div>
+      <div class="stat" id="stTalk"><b id="sTalk">0</b><span id="lTalk">Conversations</span></div>
       <div class="stat"><b id="sLeft">0</b><span>Left in list</span></div>
     </div>
 
@@ -228,10 +228,42 @@
   function toast(t) { var x = $("toast"); x.textContent = t; x.classList.add("show"); clearTimeout(x._t); x._t = setTimeout(function () { x.classList.remove("show"); }, 2600); }
   function bump(id) { var el = $(id); el.classList.remove("pop"); void el.offsetWidth; el.classList.add("pop"); }
 
+  // Reps with live numbers (Tony, John): dials and talk time today straight from their RingCentral line, the same numbers
+  // as the closers' Discord dial report. n8n checks the PIN once and hands back a pass that lasts until 5am ET; after that
+  // the page asks our server directly, so the refreshes cost no n8n runs. Other reps keep this computer's own counters.
+  var STATS_URL = "https://debrief.mortgagesolver.ca/api/dialer/stats", STATS_EVERY = 60000;
+  var pass = null, live = null, pending = 0, statsBusy = false, statsSoon = null, statsLoop = null;
+  function hm(sec) { var m = Math.round(sec / 60), h = Math.floor(m / 60); return h ? h + "h " + String(m % 60).padStart(2, "0") + "m" : m + "m"; }
+  function dialCount() { return live ? live.dials + pending : stats.dials; }
+  function getPass() {
+    return api("pd-stats").then(function (j) {
+      if (!j.ok || !j.token) return;
+      pass = j.token; $("lDials").textContent = "Dials today"; $("lTalk").textContent = "Talk time today";
+      pullStats();
+      if (!statsLoop) statsLoop = setInterval(pullStats, STATS_EVERY);
+    });
+  }
+  function pullStats() {
+    if (!pass || statsBusy || document.hidden) return;
+    statsBusy = true;
+    fetch(STATS_URL, { headers: { Authorization: "Bearer " + pass } })
+      .then(function (r) { return r.json().then(function (j) { return { status: r.status, j: j }; }); })
+      .then(function (x) {
+        statsBusy = false;
+        if (x.status === 401) { pass = null; return getPass(); }   // the pass ran out at 5am ET: get a new one
+        if (!x.j.ok) return;                                       // RingCentral didn't answer: keep the last numbers
+        live = x.j; pending = 0; renderStats();
+      })
+      .catch(function () { statsBusy = false; });
+  }
+  function statsAfterCall() { clearTimeout(statsSoon); statsSoon = setTimeout(pullStats, 20000); }   // RingCentral logs a call a few seconds after it ends
+  document.addEventListener("visibilitychange", function () { if (!document.hidden) pullStats(); });
+
   function renderStats() {
-    $("sDials").textContent = stats.dials; $("sTalk").textContent = stats.talk;
-    $("goalTxt").textContent = stats.dials + " / " + GOAL + " dials";
-    $("goalBar").style.width = Math.min(100, stats.dials / GOAL * 100) + "%";
+    var dials = dialCount();
+    $("sDials").textContent = dials; $("sTalk").textContent = live ? hm(live.talkSec) : stats.talk;
+    $("goalTxt").textContent = dials + " / " + GOAL + " dials";
+    $("goalBar").style.width = Math.min(100, dials / GOAL * 100) + "%";
   }
   // Monday keeps first and last name apart; show both so the rep has the full name for the assessment and agreement
   function fullName(l) {
@@ -274,6 +306,7 @@
       if (!j.ok) { $("login").classList.remove("hide"); return toast(j.error || "Couldn't load leads"); }
       queue = j.leads || []; lastRefresh = Date.now();
       if (j.rep) $("who").textContent = j.rep + " · let's make some calls";
+      if (!pass && !testPhone) getPass();
       if (testPhone) queue = [{ id: "test", bucket: "new", name: "Test Call", phone: testPhone, phoneDisplay: testPhone, province: "ON" }];   // test mode never dials real leads
       setInterval(function () { if (Date.now() - lastRefresh > REFRESH) refresh(); }, 30000);
       $("login").classList.add("hide"); $("work").classList.remove("hide");
@@ -384,14 +417,15 @@
       onCall = false; running = false; delete done[cur.id];
       setStatus("The RingCentral phone is still loading. Give it a few seconds and hit START again.", "bad"); return render();
     }
-    stats.dials++; saveStats(); bump("stDials");
-    if (stats.dials === GOAL) { confetti(); toast("🏆 Daily goal smashed: " + GOAL + " dials!"); }
-    else if (stats.dials % 25 === 0) { confetti(); toast("🎯 " + stats.dials + " dials today. Keep going!"); }
+    stats.dials++; saveStats(); if (live) pending++; bump("stDials");
+    var dc = dialCount();
+    if (dc === GOAL) { confetti(); toast("🏆 Daily goal smashed: " + GOAL + " dials!"); }
+    else if (dc % 25 === 0) { confetti(); toast("🎯 " + dc + " dials today. Keep going!"); }
     setStatus("Calling " + cur.name + "...", "ring"); render();
     if (Date.now() - lastRefresh > REFRESH) refresh();
   }
   function endCall() {
-    onCall = false; stopTimer();
+    onCall = false; stopTimer(); statsAfterCall();
     if (!running) { cur = null; setStatus("Paused. Hit START when you're ready.", ""); return render(); }
     var n = GAP; setStatus("Nice. Next call in " + n + "...", "");
     cur = null; render();
