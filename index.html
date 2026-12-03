@@ -214,7 +214,7 @@
   var TZ = { BC:"America/Vancouver", AB:"America/Edmonton", NT:"America/Edmonton", SK:"America/Regina", MB:"America/Winnipeg", ON:"America/Toronto", QC:"America/Toronto", NU:"America/Toronto", NB:"America/Halifax", NS:"America/Halifax", PE:"America/Halifax", NL:"America/St_Johns", YT:"America/Whitehorse" };
   var BUCKET = { new:"New lead", old:"Old lead" };
   var MONDAY = "https://debtsolverscanadas-team.monday.com/boards/";
-  var GAP = 4, GOAL = 200;   // seconds between calls; daily dial goal for the progress bar
+  var GAP = 4, GOAL = 100;   // seconds between calls; daily dial goal for the progress bar (200 for Tony and John, set on load)
   var REFRESH = 300000;   // check Monday for new leads every 5 minutes
   var mondayTab = null, queue = [], cur = null, wait = null, tick = null;
   var viewOnly = false;   // Alborz's preview PIN: Tony's screen, no calls, no emails
@@ -438,6 +438,7 @@
       if (!j.ok) { $("login").classList.remove("hide"); return toast(j.error || "Couldn't load leads"); }
       queue = j.leads || []; lastRefresh = Date.now();
       if (j.rep) $("who").textContent = j.rep + " · let's make some calls";
+      if (/^(Tony|John)\b|viewing (Tony|John)/.test(j.rep || "")) GOAL = 200;   // Alborz 2026-12-02: 200 a day for the Graveyard closers
       if (j.viewOnly) {
         viewOnly = true; document.body.classList.add("view");
         $("who").textContent = j.rep + " · preview only: no calls, no emails";
