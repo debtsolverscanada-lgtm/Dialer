@@ -118,7 +118,7 @@
   <div class="hero">
     <div>
       <h1>📞 Power Dialer</h1>
-      <div class="sub" id="who">Let's make some calls</div>
+      <div class="sub"><span id="who">Let's make some calls</span> <a href="#" id="switchPin" class="hide" style="color:inherit;opacity:.8;margin-left:6px">Not you? Switch PIN</a></div>
     </div>
     <div class="goal">
       <div class="lbl"><span>Today's goal</span><span id="goalTxt">0 / 100 dials</span></div>
@@ -214,7 +214,7 @@
   var TZ = { BC:"America/Vancouver", AB:"America/Edmonton", NT:"America/Edmonton", SK:"America/Regina", MB:"America/Winnipeg", ON:"America/Toronto", QC:"America/Toronto", NU:"America/Toronto", NB:"America/Halifax", NS:"America/Halifax", PE:"America/Halifax", NL:"America/St_Johns", YT:"America/Whitehorse" };
   var BUCKET = { new:"New lead", old:"Old lead" };
   var MONDAY = "https://debtsolverscanadas-team.monday.com/boards/";
-  var GAP = 4, GOAL = 100;   // seconds between calls; daily dial goal for the progress bar
+  var GAP = 4, GOAL = 200;   // seconds between calls; daily dial goal for the progress bar
   var REFRESH = 300000;   // check Monday for new leads every 5 minutes
   var mondayTab = null, queue = [], cur = null, wait = null, tick = null;
   var viewOnly = false;   // Alborz's preview PIN: Tony's screen, no calls, no emails
@@ -445,12 +445,19 @@
       if (!pass && !testPhone) getPass();
       if (testPhone) queue = [{ id: "test", bucket: "new", name: "Test Call", phone: testPhone, phoneDisplay: testPhone, province: "ON" }];   // test mode never dials real leads
       setInterval(function () { if (Date.now() - lastRefresh > REFRESH) refresh(); }, 30000);
-      $("login").classList.add("hide"); $("work").classList.remove("hide");
+      $("login").classList.add("hide"); $("work").classList.remove("hide"); $("switchPin").classList.remove("hide");
       setStatus(queue.length ? "Ready when you are. Hit START 🚀" : "Ready", "");
       render();
     });
   }
   $("load").addEventListener("click", load);
+  // the PIN is remembered on this computer; this forgets it so someone else can sign in
+  $("switchPin").addEventListener("click", function (e) {
+    e.preventDefault();
+    if (onCall) return toast("Finish the call first");
+    try { localStorage.removeItem("pd_pin"); } catch (x) {}
+    location.reload();
+  });
   $("pin").addEventListener("keydown", function (e) { if (e.key === "Enter") load(); });
   if ($("pin").value) load();   // PIN remembered on this computer: go straight to the leads
 
