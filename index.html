@@ -107,6 +107,11 @@
   .emrow .nm { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .emrow .meta { font-size:12px; color:var(--muted); white-space:nowrap; }
   .emrow .chip { font-size:11px; padding:2px 7px; }
+  .smrow { display:flex; align-items:center; gap:10px; padding:9px 2px; border-bottom:1px solid var(--line); cursor:pointer; font-size:14px; margin:0; color:var(--ink); }
+  .smrow input[type=checkbox] { width:18px; height:18px; flex:none; margin:0; padding:0; letter-spacing:0; accent-color:var(--brand); }
+  .smrow .nm { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .smrow .meta { font-size:12px; color:var(--muted); white-space:nowrap; }
+  .smrow .chip { font-size:11px; padding:2px 7px; }
   .em .emopt { display:flex; align-items:center; gap:10px; margin:-4px 0 12px; font-size:13px; color:var(--ink); cursor:pointer; }
   .em .emopt input[type=checkbox] { width:18px; height:18px; flex:none; margin:0; padding:0; accent-color:var(--brand); }
   body.view #rc-widget-adapter-frame, body.view #rc-widget { display:none !important; }
@@ -176,6 +181,21 @@
         <div class="note" id="emBlocked"></div>
         <button class="primary" id="emSend">Send</button>
         <div class="note">Each person gets their own email from your Stampede email, with your signature and an unsubscribe link. Replies come to your inbox. People you talked to or who were ever Junk start unticked.</div>
+      </div>
+    </div>
+
+    <div class="card em hide" id="smCard">
+      <div class="emhead"><h3>💬 Text today's leads</h3><span class="muted" id="smState"></span></div>
+      <div class="bar"><i id="smBar"></i></div>
+      <button class="primary" id="smOpen" disabled>Unlocks at 200 dials</button>
+      <div id="smPanel" class="hide">
+        <label for="smTpl">Text</label><select id="smTpl"></select>
+        <div class="empv" id="smPrev"></div>
+        <div class="emtools"><span id="smCount"></span><span><a href="#" id="smAll">Tick all</a> · <a href="#" id="smNone">Untick all</a></span></div>
+        <div class="emlist" id="smList"></div>
+        <div class="note" id="smBlocked"></div>
+        <button class="primary" id="smSend">Send</button>
+        <div class="note">One text each from your own RingCentral line, once a day. Replies come to your RingCentral. People you talked to or who were ever Junk start unticked.</div>
       </div>
     </div>
 
@@ -275,7 +295,7 @@
     return api("pd-stats").then(function (j) {
       if (!j.ok || !j.token) return;
       pass = j.token; $("lDials").textContent = "Dials today"; $("lTalk").textContent = "Talk time today";
-      pullStats(); emRefresh();
+      pullStats(); emRefresh(); smRefresh();
       if (!statsLoop) statsLoop = setInterval(pullStats, STATS_EVERY);
     });
   }
@@ -289,7 +309,8 @@
         if (x.status === 401) { pass = null; return getPass(); }   // the pass ran out at 5am ET: get a new one
         if (!x.j.ok) return;                                       // RingCentral didn't answer: keep the last numbers
         live = x.j; pending = 0; renderStats();
-        if (em && em.next_at && live.dials >= em.next_at && !em.unlocked) emRefresh();   // just crossed 50 / 100 / 150 / 200
+        if (em && em.next_at && live.dials >= em.next_at && !em.unlocked) emRefresh();   // just crossed the next 50
+        if (sm && !sm.unlocked && sm.batches_used < sm.max_batches && live.dials >= sm.dials_needed) smRefresh();   // just hit 200
       })
       .catch(function () { statsBusy = false; });
   }
@@ -396,12 +417,99 @@
     });
   });
 
+  // ---- text today's leads (535): one batch a day once the rep reaches 200 dials, from their own RingCentral line.
+  // The texts come back from our server already written for each person, so the preview is exactly what goes out.
+  var SMS_URL = "https://debrief.mortgagesolver.ca/api/dialer/sms", sm = null, smBusy = false, smPrevId = null;
+  function smFetch(method, body) {
+    return fetch(SMS_URL, { method: method, headers: { Authorization: "Bearer " + pass, "Content-Type": "application/json" },
+      body: body ? JSON.stringify(body) : undefined })
+      .then(function (r) { return r.json().catch(function () { return { ok: false, error: "Unexpected reply (" + r.status + ")" }; }); })
+      .catch(function () { return { ok: false, error: "Network problem. Try again." }; });
+  }
+  function smRefresh() {
+    if (!pass || smBusy) return;
+    smBusy = true;
+    smFetch("GET").then(function (j) { smBusy = false; if (!j.ok) return; sm = j; smRender(true); });
+  }
+  function smPeople() { return (sm && sm.people || []).filter(function (p) { return !p.blocked; }); }
+  function smRender(fresh) {
+    if (!sm || !sm.enabled) return $("smCard").classList.add("hide");
+    $("smCard").classList.remove("hide");
+    var dials = dialCount(), need = sm.dials_needed;
+    $("smState").textContent = sm.preview ? "👀 Preview (sending is off)" : "";
+    if (sm.batches_used >= sm.max_batches) {
+      $("smBar").style.width = "100%"; $("smOpen").disabled = true; $("smOpen").textContent = "✅ Today's texts are sent";
+      return $("smPanel").classList.add("hide");
+    }
+    $("smBar").style.width = Math.min(100, dials / need * 100) + "%";
+    if (!sm.unlocked) {
+      $("smOpen").disabled = true; $("smOpen").textContent = "🔒 Unlocks at " + need + " dials (" + Math.min(dials, need) + " / " + need + ")";
+      return $("smPanel").classList.add("hide");
+    }
+    var n = smPeople().length;
+    $("smOpen").disabled = !n;
+    $("smOpen").textContent = n ? "💬 Text the " + n + " Graveyard lead" + (n > 1 ? "s" : "") + " you dialed today" : "No one to text";
+    if (fresh && !$("smPanel").classList.contains("hide")) smList();
+  }
+  function smTemplate() { return (sm.templates || []).filter(function (t) { return t.id === $("smTpl").value; })[0]; }
+  function smPreview() {
+    var t = smTemplate(); if (!t) return;
+    var ticked = smPeople().filter(function (p) { var c = document.querySelector('.smrow input[value="' + p.item_id + '"]'); return c && c.checked; });
+    var pick = ticked.filter(function (p) { return p.item_id === smPrevId; })[0] || ticked[0];
+    var txt = pick ? (t.texts || {})[pick.item_id] || "" : "";
+    $("smPrev").innerHTML = pick
+      ? '<span class="muted">Preview for ' + esc(pick.name) + " · " + txt.length + " characters" + (txt.length > 160 ? " (sends as 2 texts)" : "") + '</span>\n' + esc(txt)
+      : '<span class="muted">Tick someone to see their text.</span>';
+  }
+  function smCount() {
+    var n = document.querySelectorAll(".smrow input:checked").length;
+    $("smCount").textContent = n + " of " + smPeople().length + " ticked";
+    $("smSend").disabled = !n || sm.preview || !sm.open_hours;
+    $("smSend").textContent = sm.preview ? "Preview only: sending is off" : !sm.open_hours ? "Texts only go out " + sm.hours
+      : n ? "Send " + n + " text" + (n > 1 ? "s" : "") : "Tick at least one person";
+    smPreview();
+  }
+  function smList() {
+    var keep = {}; document.querySelectorAll(".smrow input").forEach(function (c) { keep[c.value] = c.checked; });
+    $("smList").innerHTML = smPeople().map(function (p) {
+      var on = p.item_id in keep ? keep[p.item_id] : p.pick;
+      return '<label class="smrow"><input type="checkbox" value="' + esc(p.item_id) + '"' + (on ? " checked" : "") + '>'
+        + '<span class="nm">' + esc(p.name) + '</span>'
+        + (p.talked ? '<span class="chip">talked</span>' : "") + (p.junk ? '<span class="chip new">junk</span>' : "")
+        + '<span class="meta">' + esc(p.hint) + "</span></label>";
+    }).join("") || '<div class="muted note">No one to text.</div>';
+    var why = {}; (sm.people || []).forEach(function (p) { if (p.blocked) why[p.blocked] = (why[p.blocked] || 0) + 1; });
+    var parts = Object.keys(why).map(function (k) { return why[k] + " " + k.toLowerCase(); });
+    $("smBlocked").textContent = parts.length ? "Not texted: " + parts.join(", ") + "." : "";
+    smCount();
+  }
+  $("smOpen").addEventListener("click", function () {
+    if (!sm || !sm.unlocked) return;
+    $("smTpl").innerHTML = (sm.templates || []).map(function (t) { return '<option value="' + esc(t.id) + '">' + esc(t.title) + "</option>"; }).join("");
+    $("smTpl").onchange = smPreview;
+    $("smPanel").classList.remove("hide"); smList();
+  });
+  $("smList").addEventListener("change", function (e) { if (e.target.checked) smPrevId = e.target.value; smCount(); });
+  $("smAll").addEventListener("click", function (e) { e.preventDefault(); document.querySelectorAll(".smrow input").forEach(function (c) { c.checked = true; }); smCount(); });
+  $("smNone").addEventListener("click", function (e) { e.preventDefault(); document.querySelectorAll(".smrow input").forEach(function (c) { c.checked = false; }); smCount(); });
+  $("smSend").addEventListener("click", function () {
+    var items = []; document.querySelectorAll(".smrow input:checked").forEach(function (c) { items.push(c.value); });
+    if (!items.length || !confirm("Text " + items.length + " lead" + (items.length > 1 ? "s" : "") + " from your RingCentral line now? You get one text batch a day.")) return;
+    $("smSend").disabled = true; $("smSend").textContent = "Sending...";
+    smFetch("POST", { template: $("smTpl").value, items: items }).then(function (j) {
+      if (!j.ok) { toast("💬 " + (j.error || "Couldn't send")); return smCount(); }
+      confetti(); toast("💬 " + j.queued + " texts on their way. They go out over the next few minutes.");
+      $("smPanel").classList.add("hide"); smRefresh();
+    });
+  });
+
   function renderStats() {
     var dials = dialCount();
     $("sDials").textContent = dials; $("sTalk").textContent = live ? hm(live.talkSec) : stats.talk;
     $("goalTxt").textContent = dials + " / " + GOAL + " dials";
     $("goalBar").style.width = Math.min(100, dials / GOAL * 100) + "%";
     if (em) emRender();
+    if (sm) smRender();
   }
   // Monday keeps first and last name apart; show both so the rep has the full name for the assessment and agreement
   function fullName(l) {
