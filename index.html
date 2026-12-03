@@ -107,6 +107,8 @@
   .emrow .nm { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .emrow .meta { font-size:12px; color:var(--muted); white-space:nowrap; }
   .emrow .chip { font-size:11px; padding:2px 7px; }
+  body.view #rc-widget-adapter-frame, body.view #rc-widget { display:none !important; }
+  body.view #start, body.view #pause, body.view #hang, body.view #skip { display:none !important; }
 </style>
 </head>
 <body>
@@ -215,6 +217,7 @@
   var GAP = 4, GOAL = 100;   // seconds between calls; daily dial goal for the progress bar
   var REFRESH = 300000;   // check Monday for new leads every 5 minutes
   var mondayTab = null, queue = [], cur = null, wait = null, tick = null;
+  var viewOnly = false;   // Alborz's preview PIN: Tony's screen, no calls, no emails
   var running = false, onCall = false, answered = false, done = {}, refreshing = false, lastRefresh = 0;
   var testPhone = (location.hash.match(/test=(\d{10})/) || [])[1];   // #test=NNNNNNNNNN dials only that number, for a test call
 
@@ -314,7 +317,7 @@
     if (!em || !em.enabled) return $("emCard").classList.add("hide");
     $("emCard").classList.remove("hide");
     var dials = dialCount(), used = em.batches_used, max = em.max_batches, nxt = em.next_at;
-    $("emState").textContent = used ? used + " of " + max + " sent today" : "";
+    $("emState").textContent = em.preview ? "👀 Preview (sending is off)" : used ? used + " of " + max + " sent today" : "";
     if (!nxt) {
       $("emBar").style.width = "100%"; $("emOpen").disabled = true; $("emOpen").textContent = "🎉 All " + max + " batches sent today";
       return $("emPanel").classList.add("hide");
@@ -333,19 +336,23 @@
   }
   function emTemplate() { return (em.templates || []).filter(function (t) { return t.id === $("emTpl").value; })[0]; }
   function emFirst(name) { var f = String(name || "").trim().split(/\s+/)[0] || ""; return /^[A-Za-z][A-Za-z'-]*$/.test(f) ? f.charAt(0).toUpperCase() + f.slice(1).toLowerCase() : "there"; }
+  var emPrevId = null;   // the person the preview shows: the last one ticked, else the first ticked
   function emPreview() {
     var t = emTemplate(); if (!t) return;
-    var pick = emPeople().filter(function (p) { var c = document.querySelector('.emrow input[value="' + p.item_id + '"]'); return c && c.checked; })[0];
+    var ticked = emPeople().filter(function (p) { var c = document.querySelector('.emrow input[value="' + p.item_id + '"]'); return c && c.checked; });
+    var pick = ticked.filter(function (p) { return p.item_id === emPrevId; })[0] || ticked[0];
     var first = emFirst(pick && pick.name), subj = t.subjects[Number($("emSubj").value) - 1] || "";
     subj = first === "there" ? (subj.replace(/,?\s*\{first_name\}\s*,?\s*/g, " ").trim() || "Quick question") : subj.replace(/\{first_name\}/g, first);
     if (subj === "?") subj = "Quick question";
-    $("emPrev").innerHTML = '<span class="sj">' + esc(subj) + "</span>" + esc(t.body.replace(/\{first_name\}/g, first))
+    var opener = pick && pick.opener ? pick.opener : "[Who you are, that you called today, when they reached out and who on the team they spoke with]";
+    $("emPrev").innerHTML = (pick ? '<span class="muted">Preview for ' + esc(pick.name) + ' (tick someone to see theirs)</span>\n' : "")
+      + '<span class="sj">' + esc(subj) + "</span>" + esc(t.body.replace(/\{first_name\}/g, first).replace(/\{opener\}/g, opener))
       + '\n\n<span class="muted">+ your name, Stampede Capital, the address and an unsubscribe link</span>';
   }
   function emCount() {
     var n = document.querySelectorAll(".emrow input:checked").length;
     $("emCount").textContent = n + " of " + emPeople().length + " ticked";
-    $("emSend").disabled = !n; $("emSend").textContent = n ? "Send " + n + " email" + (n > 1 ? "s" : "") : "Tick at least one person";
+    $("emSend").disabled = !n || em.preview; $("emSend").textContent = em.preview ? "Preview only: sending is off" : n ? "Send " + n + " email" + (n > 1 ? "s" : "") : "Tick at least one person";
     emPreview();
   }
   function emList() {
@@ -369,7 +376,7 @@
     $("emTpl").onchange = setSubj; $("emSubj").onchange = emPreview; setSubj();
     $("emPanel").classList.remove("hide"); emList();
   });
-  $("emList").addEventListener("change", emCount);
+  $("emList").addEventListener("change", function (e) { if (e.target.checked) emPrevId = e.target.value; emCount(); });
   $("emAll").addEventListener("click", function (e) { e.preventDefault(); document.querySelectorAll(".emrow input").forEach(function (c) { c.checked = true; }); emCount(); });
   $("emNone").addEventListener("click", function (e) { e.preventDefault(); document.querySelectorAll(".emrow input").forEach(function (c) { c.checked = false; }); emCount(); });
   $("emSend").addEventListener("click", function () {
@@ -431,6 +438,10 @@
       if (!j.ok) { $("login").classList.remove("hide"); return toast(j.error || "Couldn't load leads"); }
       queue = j.leads || []; lastRefresh = Date.now();
       if (j.rep) $("who").textContent = j.rep + " · let's make some calls";
+      if (j.viewOnly) {
+        viewOnly = true; document.body.classList.add("view");
+        $("who").textContent = j.rep + " · preview only: no calls, no emails";
+      }
       if (!pass && !testPhone) getPass();
       if (testPhone) queue = [{ id: "test", bucket: "new", name: "Test Call", phone: testPhone, phoneDisplay: testPhone, province: "ON" }];   // test mode never dials real leads
       setInterval(function () { if (Date.now() - lastRefresh > REFRESH) refresh(); }, 30000);
@@ -558,6 +569,7 @@
   }
 
   function start() {
+    if (viewOnly) return toast("👀 Preview only: calls are off for this PIN");
     // dialNext opens the first lead's Monday tab inside this click, so the pop-up blocker allows it;
     // after that the same tab is just pointed at each new lead
     running = true; dialNext();
