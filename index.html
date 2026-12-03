@@ -159,6 +159,7 @@
       </div>
       <div class="keys muted"><kbd>Space</kbd> start / pause &nbsp; <kbd>N</kbd> hang up &amp; next &nbsp; <kbd>S</kbd> skip</div>
       <label class="auto muted hide"><input type="checkbox" id="autoText"> 💬 Auto-text leads who don't answer</label>
+      <label class="auto muted"><input type="checkbox" id="appMode"> 📱 Call with the RingCentral app instead (use this if the phone in the corner shows an error)</label>
     </div>
 
     <div class="stats">
@@ -620,6 +621,16 @@
   var AUTO_TEXT = false;
   $("autoText").checked = AUTO_TEXT && store.get("pd_autotext") !== "off";
   $("autoText").addEventListener("change", function () { store.set("pd_autotext", this.checked ? "on" : "off"); });
+  // Temporary fix (2026-12-03): the corner phone runs on RingCentral's demo connection and can fail with "internal errors".
+  // App mode hands each number to the rep's RingCentral desktop app instead. The page can't see those calls, so the rep
+  // presses Hang up & next (N) when done; the next number opens inside that click so the browser lets it through.
+  $("appMode").checked = store.get("pd_appmode") === "on";
+  $("appMode").addEventListener("change", function () { store.set("pd_appmode", this.checked ? "on" : "off"); toast(this.checked ? "📱 Calls will open in the RingCentral app" : "📞 Calls will use the phone in the corner"); });
+  function appMode() { return $("appMode").checked; }
+  function callInApp(phone) {
+    var n = "+1" + String(phone).replace(/\D/g, "").slice(-10);
+    window.location.href = "rcapp://r/call?number=" + encodeURIComponent(n);
+  }
   function maybeText(l) {
     if (!l || !$("autoText").checked || texted[l.phone]) return;
     var from = pickedUpAt || connectedAt;
@@ -666,11 +677,18 @@
     var list = callable();
     if (!list.length) { cur = null; setStatus("All caught up ☕ Waiting for new leads or calling hours...", ""); render(); wait = setTimeout(function () { wait = null; refresh(); }, REFRESH); return; }
     if (window.pdPhoneBlocked) { running = false; setStatus("This tab has no phone. Use the dialer tab that is already open.", "bad"); return render(); }
-    if (rcLoggedIn === false) { running = false; setStatus("Sign in to the RingCentral phone (bottom right) first, then hit START", "bad"); return render(); }
+    if (rcLoggedIn === false && !appMode()) { running = false; setStatus("Sign in to the RingCentral phone (bottom right) first, then hit START", "bad"); return render(); }
     cur = list[0]; done[cur.id] = 1; answered = false; pickedUpAt = 0; connectedAt = 0;
     if (!testPhone) remember(cur.phone);
     openMonday(cur);
     onCall = true; callStartedAt = Date.now();
+    if (appMode()) {
+      callInApp(cur.phone);
+      stats.dials++; saveStats(); if (live) pending++; bump("stDials");
+      setStatus("Calling " + cur.name + " in the RingCentral app. When you're done, press Hang up & next (N).", "ring"); render();
+      if (Date.now() - lastRefresh > REFRESH) refresh();
+      return;
+    }
     if (!rcSend({ type: "rc-adapter-new-call", phoneNumber: "+1" + String(cur.phone).replace(/\D/g, "").slice(-10), toCall: true })) {
       onCall = false; running = false; delete done[cur.id];
       setStatus("The RingCentral phone is still loading. Give it a few seconds and hit START again.", "bad"); return render();
@@ -702,6 +720,11 @@
   }
   function hangNext() {
     if (!onCall) return;
+    if (appMode()) {   // the call is in the RingCentral app: hang up there; this click opens the next number right away
+      onCall = false; statsAfterCall(); cur = null;
+      if (running) return dialNext();
+      setStatus("Paused. Hit START when you're ready.", ""); return render();
+    }
     rcSend({ type: "rc-adapter-control-call", callAction: "hangup" });   // its end event then moves us on
     setTimeout(function () { if (onCall) endCall(); }, 3000);
   }
