@@ -107,6 +107,8 @@
   .emrow .nm { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .emrow .meta { font-size:12px; color:var(--muted); white-space:nowrap; }
   .emrow .chip { font-size:11px; padding:2px 7px; }
+  .em .emopt { display:flex; align-items:center; gap:10px; margin:-4px 0 12px; font-size:13px; color:var(--ink); cursor:pointer; }
+  .em .emopt input[type=checkbox] { width:18px; height:18px; flex:none; margin:0; padding:0; accent-color:var(--brand); }
   body.view #rc-widget-adapter-frame, body.view #rc-widget { display:none !important; }
   body.view #start, body.view #pause, body.view #hang, body.view #skip { display:none !important; }
 </style>
@@ -167,6 +169,7 @@
       <div id="emPanel" class="hide">
         <label for="emTpl">Email</label><select id="emTpl"></select>
         <label for="emSubj">Subject line</label><select id="emSubj"></select>
+        <label class="emopt"><input type="checkbox" id="emAddr" checked><span>Use their street address as the subject line when we have it (best open rate)</span></label>
         <div class="empv" id="emPrev"></div>
         <div class="emtools"><span id="emCount"></span><span><a href="#" id="emAll">Tick all</a> · <a href="#" id="emNone">Untick all</a></span></div>
         <div class="emlist" id="emList"></div>
@@ -325,7 +328,7 @@
     var from = nxt - em.per_batch;
     $("emBar").style.width = Math.max(0, Math.min(100, (dials - from) / em.per_batch * 100)) + "%";
     if (!em.unlocked) {
-      $("emOpen").disabled = true; $("emOpen").textContent = "🔒 Unlocks at " + nxt + " dials (" + Math.min(dials, nxt) + " / " + nxt + ")";
+      $("emOpen").disabled = true; $("emOpen").textContent = "🔒 " + (used ? "Next email send" : "Unlocks") + " at " + nxt + " dials (" + Math.min(dials, nxt) + " / " + nxt + ")";
       return $("emPanel").classList.add("hide");
     }
     var n = emPeople().length;
@@ -342,6 +345,7 @@
     var ticked = emPeople().filter(function (p) { var c = document.querySelector('.emrow input[value="' + p.item_id + '"]'); return c && c.checked; });
     var pick = ticked.filter(function (p) { return p.item_id === emPrevId; })[0] || ticked[0];
     var first = emFirst(pick && pick.name), subj = t.subjects[Number($("emSubj").value) - 1] || "";
+    if ($("emAddr").checked && pick && pick.street) subj = pick.street;
     subj = first === "there" ? (subj.replace(/,?\s*\{first_name\}\s*,?\s*/g, " ").trim() || "Quick question") : subj.replace(/\{first_name\}/g, first);
     if (subj === "?") subj = "Quick question";
     var opener = pick && pick.opener ? pick.opener : "[Who you are, that you called today, when they reached out and who on the team they spoke with]";
@@ -374,6 +378,8 @@
     $("emTpl").innerHTML = (em.templates || []).map(function (t) { return '<option value="' + esc(t.id) + '">' + esc(t.title) + "</option>"; }).join("");
     var setSubj = function () { var t = emTemplate(); $("emSubj").innerHTML = (t ? t.subjects : []).map(function (s, i) { return '<option value="' + (i + 1) + '">' + esc(s.replace(/\{first_name\}/g, "[First name]")) + "</option>"; }).join(""); emPreview(); };
     $("emTpl").onchange = setSubj; $("emSubj").onchange = emPreview; setSubj();
+    try { $("emAddr").checked = localStorage.getItem("pd_em_addr") !== "0"; } catch (x) {}
+    $("emAddr").onchange = function () { try { localStorage.setItem("pd_em_addr", $("emAddr").checked ? "1" : "0"); } catch (x) {} emPreview(); };
     $("emPanel").classList.remove("hide"); emList();
   });
   $("emList").addEventListener("change", function (e) { if (e.target.checked) emPrevId = e.target.value; emCount(); });
@@ -383,7 +389,7 @@
     var items = []; document.querySelectorAll(".emrow input:checked").forEach(function (c) { items.push(c.value); });
     if (!items.length || !confirm("Send " + items.length + " email" + (items.length > 1 ? "s" : "") + " from your Stampede email now?")) return;
     $("emSend").disabled = true; $("emSend").textContent = "Sending...";
-    emFetch("POST", { template: $("emTpl").value, subject: Number($("emSubj").value), items: items }).then(function (j) {
+    emFetch("POST", { template: $("emTpl").value, subject: Number($("emSubj").value), items: items, addressSubject: $("emAddr").checked }).then(function (j) {
       if (!j.ok) { toast("📧 " + (j.error || "Couldn't send")); return emCount(); }
       confetti(); toast("📧 " + j.queued + " emails on their way. They go out over the next few minutes.");
       $("emPanel").classList.add("hide"); emRefresh();
